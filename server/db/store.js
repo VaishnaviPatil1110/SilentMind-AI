@@ -1,35 +1,37 @@
-// Data layer using MySQL. Same API as the old mongoose/in-memory version:
-// connectDb(), dbMode(), collection(name).create/find/findOne/update/remove
+// Hybrid Data Layer: Uses MySQL when available, automatically falls back to In-Memory on cloud (Render)
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 import mysql from "mysql2/promise";
 import crypto from "crypto";
 
-// ---------- load .env from the project root ----------
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const envPath = path.resolve(__dirname, "../../.env");
-const result = dotenv.config({ path: envPath, override: true });
-console.log("Looking for .env at:", envPath);
-console.log(
-  "dotenv:",
-  result.error ? result.error.message : "loaded",
-  "| password set:",
-  !!process.env.DB_PASSWORD
-);
+dotenv.config({ path: envPath, override: true });
 
 let pool = null;
 let mode = "memory";
+const memStore = new Map();
+
 export const dbMode = () => mode;
 
 export async function connectDb() {
+  // If no DB_HOST is provided in production (e.g. Render), switch directly to memory mode
+  if (!process.env.DB_HOST && process.env.NODE_ENV === "production") {
+    mode = "memory";
+    console.log("Running in In-Memory mode (no DB_HOST configured)");
+    return;
+  }
+
   const cfg = {
     host: process.env.DB_HOST || "localhost",
     port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || "root",
     password: process.env.DB_PASSWORD || "",
+    connectTimeout: 4000,
   };
   const dbName = process.env.DB_NAME || "silentmind";
+
   try {
     const boot = await mysql.createConnection(cfg);
     await boot.query(
@@ -47,12 +49,13 @@ export async function connectDb() {
     mode = "mysql";
     console.log("MySQL connected (database: " + dbName + ")");
   } catch (e) {
-    console.error("MySQL connection failed: " + e.message);
-    process.exit(1);
+    mode = "memory";
+    pool = null;
+    console.warn("MySQL unavailable (" + e.message + "). Falling back to In-Memory mode!");
   }
 }
 
-// ---------- helpers ----------
+// ---------- MySQL helpers ----------
 const ready = new Map();
 
 function ensureTable(table) {
@@ -102,72 +105,129 @@ function cleanData(obj) {
   return rest;
 }
 
+// ---------- In-Memory helpers ----------
+function getMemList(table) {
+  if (!memStore.has(table)) memStore.set(table, []);
+  return memStore.get(table);
+}
+
+function matchesQuery(doc, query = {}) {
+  return Object.entries(query).every(([k, v]) => String(doc[k]) === String(v));
+}
+
 // ---------- collection ----------
 export const collection = (name) => {
   const table = "col_" + String(name).replace(/[^a-zA-Z0-9_]/g, "_").toLowerCase();
 
   return {
     async create(data) {
-      await ensureTable(table);
       const now = new Date();
       const _id = crypto.randomUUID();
-      await pool.query(
-        `INSERT INTO \`${table}\` (_id, data, createdAt, updatedAt) VALUES (?, ?, ?, ?)`,
-        [_id, JSON.stringify(cleanData(data)), now, now]
-      );
-      return { _id, ...cleanData(data), createdAt: now, updatedAt: now };
+      const clean = cleanData(data);
+
+      if (mode === "mysql" && pool) {
+        await ensureTable(table);
+        await pool.query(
+          `INSERT INTO \`${table}\` (_id, data, createdAt, updatedAt) VALUES (?, ?, ?, ?)`,
+          [_id, JSON.stringify(clean), now, now]
+        );
+        return { _id, ...clean, createdAt: now, updatedAt: now };
+      }
+
+      const doc = { _id, ...clean, createdAt: now, updatedAt: now };
+      getMemList(table).push(doc);
+      return { ...doc };
     },
 
     async find(query = {}, { sort = "-createdAt", limit = 0 } = {}) {
-      await ensureTable(table);
-      const { sql, params } = buildWhere(query);
       const desc = sort.startsWith("-");
       const key = sort.replace(/^-/, "");
-      if (!FIELD.test(key)) throw new Error("Invalid sort field: " + key);
-      const orderCol = ["createdAt", "updatedAt", "_id"].includes(key)
-        ? `\`${key}\``
-        : `JSON_UNQUOTE(JSON_EXTRACT(data, '$.${key}'))`;
-      const lim = limit ? `LIMIT ${Math.max(0, parseInt(limit, 10) || 0)}` : "";
-      const [rows] = await pool.query(
-        `SELECT * FROM \`${table}\` ${sql} ORDER BY ${orderCol} ${desc ? "DESC" : "ASC"} ${lim}`,
-        params
-      );
-      return rows.map(toDoc);
+
+      if (mode === "mysql" && pool) {
+        await ensureTable(table);
+        const { sql, params } = buildWhere(query);
+        if (!FIELD.test(key)) throw new Error("Invalid sort field: " + key);
+        const orderCol = ["createdAt", "updatedAt", "_id"].includes(key)
+          ? `\`${key}\``
+          : `JSON_UNQUOTE(JSON_EXTRACT(data, '$.${key}'))`;
+        const lim = limit ? `LIMIT ${Math.max(0, parseInt(limit, 10) || 0)}` : "";
+        const [rows] = await pool.query(
+          `SELECT * FROM \`${table}\` ${sql} ORDER BY ${orderCol} ${desc ? "DESC" : "ASC"} ${lim}`,
+          params
+        );
+        return rows.map(toDoc);
+      }
+
+      let list = getMemList(table).filter((d) => matchesQuery(d, query));
+      list.sort((a, b) => {
+        const av = a[key] instanceof Date ? a[key].getTime() : String(a[key] ?? "");
+        const bv = b[key] instanceof Date ? b[key].getTime() : String(b[key] ?? "");
+        if (av < bv) return desc ? 1 : -1;
+        if (av > bv) return desc ? -1 : 1;
+        return 0;
+      });
+      if (limit > 0) list = list.slice(0, limit);
+      return list.map((d) => ({ ...d }));
     },
 
     async findOne(query = {}) {
-      await ensureTable(table);
-      const { sql, params } = buildWhere(query);
-      const [rows] = await pool.query(
-        `SELECT * FROM \`${table}\` ${sql} LIMIT 1`,
-        params
-      );
-      return toDoc(rows[0]);
+      if (mode === "mysql" && pool) {
+        await ensureTable(table);
+        const { sql, params } = buildWhere(query);
+        const [rows] = await pool.query(
+          `SELECT * FROM \`${table}\` ${sql} LIMIT 1`,
+          params
+        );
+        return toDoc(rows[0]);
+      }
+
+      const found = getMemList(table).find((d) => matchesQuery(d, query));
+      return found ? { ...found } : null;
     },
 
     async update(query, patch) {
-      await ensureTable(table);
-      const { sql, params } = buildWhere(query);
-      const [rows] = await pool.query(
-        `SELECT * FROM \`${table}\` ${sql} LIMIT 1`,
-        params
-      );
-      if (!rows[0]) return null;
-      const existing = toDoc(rows[0]);
+      if (mode === "mysql" && pool) {
+        await ensureTable(table);
+        const { sql, params } = buildWhere(query);
+        const [rows] = await pool.query(
+          `SELECT * FROM \`${table}\` ${sql} LIMIT 1`,
+          params
+        );
+        if (!rows[0]) return null;
+        const existing = toDoc(rows[0]);
+        const merged = { ...cleanData(existing), ...cleanData(patch) };
+        const now = new Date();
+        await pool.query(
+          `UPDATE \`${table}\` SET data = ?, updatedAt = ? WHERE _id = ?`,
+          [JSON.stringify(merged), now, existing._id]
+        );
+        return { _id: existing._id, ...merged, createdAt: existing.createdAt, updatedAt: now };
+      }
+
+      const list = getMemList(table);
+      const idx = list.findIndex((d) => matchesQuery(d, query));
+      if (idx === -1) return null;
+      const existing = list[idx];
       const merged = { ...cleanData(existing), ...cleanData(patch) };
       const now = new Date();
-      await pool.query(
-        `UPDATE \`${table}\` SET data = ?, updatedAt = ? WHERE _id = ?`,
-        [JSON.stringify(merged), now, existing._id]
-      );
-      return { _id: existing._id, ...merged, createdAt: existing.createdAt, updatedAt: now };
+      const updated = { _id: existing._id, ...merged, createdAt: existing.createdAt, updatedAt: now };
+      list[idx] = updated;
+      return { ...updated };
     },
 
     async remove(query = {}) {
-      await ensureTable(table);
-      const { sql, params } = buildWhere(query);
-      const [r] = await pool.query(`DELETE FROM \`${table}\` ${sql}`, params);
-      return r.affectedRows;
+      if (mode === "mysql" && pool) {
+        await ensureTable(table);
+        const { sql, params } = buildWhere(query);
+        const [r] = await pool.query(`DELETE FROM \`${table}\` ${sql}`, params);
+        return r.affectedRows;
+      }
+
+      const list = getMemList(table);
+      const before = list.length;
+      const remaining = list.filter((d) => !matchesQuery(d, query));
+      memStore.set(table, remaining);
+      return before - remaining.length;
     },
   };
 };
