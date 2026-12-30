@@ -17,7 +17,7 @@ import exerciseRoutes from "./routes/exerciseRoutes.js";
 
 export const app = express();
 
-app.use(cors({ origin: config.clientOrigin }));
+app.use(cors({ origin: "*" }));
 app.use(express.json({ limit: "1mb" }));
 
 app.get("/", (req, res) =>
