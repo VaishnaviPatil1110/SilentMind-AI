@@ -1,0 +1,30 @@
+{
+  "_comment": "Edit this file to add your college counsellor or local doctors. Only add numbers you have verified yourself. Restart the server after editing.",
+  "professionals": [
+    {
+      "name": "Tele-MANAS (Govt. of India)",
+      "role": "Free counsellors and psychiatrists by phone",
+      "phone": "14416",
+      "altPhone": "1-800-891-4416",
+      "hours": "24x7",
+      "languages": "English, Hindi, Marathi and 20+ regional languages",
+      "note": "Free and confidential. Can connect you to a psychiatrist if needed."
+    },
+    {
+      "name": "KIRAN Mental Health Helpline",
+      "role": "Ministry of Social Justice and Empowerment helpline",
+      "phone": "1800-599-0019",
+      "hours": "24x7",
+      "languages": "13 languages incl. Hindi, English, Marathi",
+      "note": "Toll-free. Counselling, crisis support and referral to psychologists/psychiatrists."
+    },
+    {
+      "name": "National Emergency Number",
+      "role": "Police, ambulance, fire",
+      "phone": "112",
+      "hours": "24x7",
+      "languages": "",
+      "note": "Call immediately if you or someone else is in danger."
+    }
+  ]
+}
