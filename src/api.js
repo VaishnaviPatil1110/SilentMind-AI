@@ -1,4 +1,5 @@
-const BASE = import.meta.env.VITE_API_URL || "https://onrender.com";
+const rawBase = import.meta.env.VITE_API_URL || "https://onrender.com";
+const BASE = rawBase.endsWith("/api") ? rawBase : `${rawBase.replace(/\/$/, "")}/api`;
 
 const TOKEN_KEY = "silentmind-token";
 
