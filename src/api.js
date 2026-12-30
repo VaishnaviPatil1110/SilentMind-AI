@@ -1,4 +1,5 @@
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const BASE = import.meta.env.VITE_API_URL || "https://onrender.com";
+
 const TOKEN_KEY = "silentmind-token";
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);

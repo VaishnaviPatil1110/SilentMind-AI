@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as faceapi from 'face-api.js';
 import { useNavigate } from 'react-router-dom';
+import { api } from '../api';
 
 export default function Scan() {
   const videoRef = useRef(null);
@@ -71,17 +72,16 @@ export default function Scan() {
 
       if (detections && detections.expressions) {
         const exp = detections.expressions;
-        // Find the expression with the highest confidence score
         const rawMood = Object.keys(exp).reduce((a, b) => (exp[a] > exp[b] ? a : b));
 
-        // Map raw face-api expressions to SilentMind AI mood labels
+        // Map raw expressions to SilentMind AI mood labels
         const moodMap = {
           happy: 'Happy',
           sad: 'Sad',
           angry: 'Stressed',
-          fearful: 'Anxious',
+          fearful: 'Worried',
           disgusted: 'Stressed',
-          surprised: 'Calm',
+          surprised: 'Very Happy',
           neutral: 'Neutral',
         };
 
@@ -97,25 +97,11 @@ export default function Scan() {
     }, 1000);
   };
 
-  // 5. Save detected mood to MySQL backend and fetch automatic suggestions
+  // 5. Save mood via api.js and fetch automatic suggestions
   const saveAndFetchRecommendations = async (mood) => {
     try {
-      const token = localStorage.getItem('token');
-      const headers = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      };
-
-      // Save mood to MySQL database
-      await fetch('/api/moods', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ mood, source: 'Live Camera AI' }),
-      });
-
-      // Fetch automatic personalized recommendations
-      const recRes = await fetch('/api/recommendations', { headers });
-      const recData = await recRes.json();
+      await api.saveMood({ mood });
+      const recData = await api.recommendations();
 
       setRecommendations(Array.isArray(recData) ? recData : recData.recommendations || []);
       setStatus(`Done! Here are your personalized suggestions for "${mood}":`);
